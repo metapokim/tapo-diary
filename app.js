@@ -1940,18 +1940,30 @@
         b.classList.toggle('on', !row.hidden);
       }
     });
+    let sliderSnap = null;
+    [els.qOpacity, els.qRotate].forEach(inp => {
+      inp.addEventListener('pointerdown', () => { sliderSnap = snap(); });
+      inp.addEventListener('focus', () => { if (!sliderSnap) sliderSnap = snap(); });
+    });
     els.qOpacity.addEventListener('input', () => {
       const it = findItem(state.sel); if (!it) return;
       it.opacity = +els.qOpacity.value;
       const el = elOf(it.id); if (el) el.style.opacity = String(it.opacity);
     });
-    els.qOpacity.addEventListener('change', () => { pushPast(undefined); scheduleSave(); });
+    els.qOpacity.addEventListener('change', () => {
+      if (sliderSnap && sliderSnap !== snap()) pushPast(sliderSnap);
+      sliderSnap = null; scheduleSave();
+    });
     els.qRotate.addEventListener('input', () => {
       const it = findItem(state.sel); if (!it) return;
       it.rot = +els.qRotate.value;
       const el = elOf(it.id); if (el) el.style.transform = 'rotate(' + it.rot + 'deg)';
     });
-    els.qRotate.addEventListener('change', () => { pushPast(undefined); scheduleSave(); });
+    els.qRotate.addEventListener('change', () => {
+      if (sliderSnap && sliderSnap !== snap()) pushPast(sliderSnap);
+      sliderSnap = null; scheduleSave();
+      updateQuickbarValues();
+    });
 
     let rsz = null;
     window.addEventListener('resize', () => {

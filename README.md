@@ -32,6 +32,13 @@ manifest.webmanifest  홈 화면 추가용
 sw.js                 오프라인 캐시(한 번 열면 비행기모드에서도 열림)
 ```
 
+## 배포
+
+- 주소: https://metapokim.github.io/tapo-diary/
+- GitHub Pages가 **`gh-pages` 브랜치**를 소스로 배포 중입니다. 고칠 때는 `main`과
+  `gh-pages`를 같은 커밋으로 함께 푸시하세요.
+  (`git push origin main && git branch -f gh-pages main && git push origin gh-pages`)
+
 ## 참고
 
 - 검색에 노출되지 않도록 `<meta name="robots">`와 `robots.txt`를 넣어 두었습니다.
