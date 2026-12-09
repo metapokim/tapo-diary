@@ -1971,6 +1971,10 @@
 
     if (!storageOK) toast('저장 공간을 열지 못했어요 · 화면은 그대로 쓸 수 있어요', null, null, 4000);
 
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+
     /* warm up art assets so the first palette open is instant */
     setTimeout(() => {
       try {

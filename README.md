@@ -29,10 +29,13 @@ fonts/                손글씨체(Nanum Pen Script, OFL) 서브셋 woff2
 icons/                앱 아이콘 · 파비콘
 robots.txt            검색 노출 차단
 manifest.webmanifest  홈 화면 추가용
+sw.js                 오프라인 캐시(한 번 열면 비행기모드에서도 열림)
 ```
 
 ## 참고
 
 - 검색에 노출되지 않도록 `<meta name="robots">`와 `robots.txt`를 넣어 두었습니다.
+- 데이터는 이 기기의 IndexedDB에만 저장됩니다. 기기를 바꾸거나 캐시를 지우기 전에
+  `⋯ → JSON으로 저장`으로 백업해 두세요.
 - 손글씨체는 나눔펜스크립트(SIL Open Font License)를 한글 음절 전체로 서브셋해 포함했습니다.
 - PNG 내보내기는 html2canvas 같은 외부 라이브러리 없이 Canvas 2D로 직접 그립니다.
