@@ -16,6 +16,7 @@
   const SWATCHES = ['#3B3733', '#33415C', '#5B4A3F', '#A8503F', '#C2708A', '#7D8F6B'];
 
   const $ = s => document.querySelector(s);
+  let booted = false;
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const uid = p => (p || 'i') + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const pad2 = n => String(n).padStart(2, '0');
@@ -108,7 +109,15 @@
     return { id: uid('p'), date: date || todayISO(), title: '', items: [] };
   }
   function itemsOf(side) {
-    return current().items.filter(i => i.side === side).sort((a, b) => a.z - b.z);
+    const list = side ? current().items.filter(i => i.side === side) : current().items.slice();
+    return list.sort((a, b) => a.z - b.z);
+  }
+  function sideOf(it) {
+    return (it.x + it.w / 2) < PAGE_W ? 'L' : 'R';
+  }
+  function findPage(id) {
+    for (const p of state.doc.pages) if (p.items.some(i => i.id === id)) return p;
+    return null;
   }
   function findItem(id) {
     for (const p of state.doc.pages) {
@@ -147,6 +156,12 @@
     ['tapes', 'memos', 'stickers'].forEach(k => { if (!Array.isArray(doc.palette[k])) doc.palette[k] = []; });
     doc.index = clamp(doc.index || 0, 0, doc.pages.length - 1);
     doc.version = doc.version || 1;
+    /* v1: items lived inside one page (page-local x). v2: one spread-wide layer. */
+    if (doc.version < 2) {
+      doc.pages.forEach(p => p.items.forEach(it => { if (it.side === 'R') it.x += PAGE_W; }));
+      doc.version = 2;
+    }
+    doc.pages.forEach(p => p.items.forEach(it => { it.side = sideOf(it); }));
     return doc;
   }
 
@@ -238,6 +253,7 @@
     return a ? a.url : null;
   }
   function memoPad(it) {
+    if (it.type === 'text') return { l: .02, r: .02, t: .015, b: .015 };
     if (it.builtin) {
       const spec = window.TapoArt.memoSpec(it.builtin);
       if (spec && spec.pad) return spec.pad;
@@ -302,11 +318,9 @@
   }
 
   function renderItems() {
-    ['L', 'R'].forEach(side => {
-      const pageEl = side === 'L' ? els.pageL : els.pageR;
-      pageEl.querySelectorAll('.item').forEach(n => n.remove());
-      for (const it of itemsOf(side)) pageEl.appendChild(buildItemEl(it));
-    });
+    const layer = els.itemsLayer;
+    layer.innerHTML = '';
+    for (const it of itemsOf()) layer.appendChild(buildItemEl(it));
     const total = current().items.length;
     els.emptyHint.hidden = total > 0;
     renderSelection();
@@ -329,16 +343,18 @@
     inner.style.transform = it.flip ? 'scaleX(-1)' : '';
 
     const url = assetURL(it);
-    if (it.type === 'memo') {
-      const bg = document.createElement('img');
-      bg.className = 'mbg';
-      bg.alt = '';
-      bg.draggable = false;
-      if (url) bg.src = url;
+    if (it.type === 'memo' || it.type === 'text') {
+      if (it.type === 'memo') {
+        const bg = document.createElement('img');
+        bg.className = 'mbg';
+        bg.alt = '';
+        bg.draggable = false;
+        if (url) bg.src = url;
+        inner.appendChild(bg);
+      }
       const t = document.createElement('div');
       t.className = 'mtxt';
       applyTextStyle(t, it);
-      inner.appendChild(bg);
       inner.appendChild(t);
     } else {
       const img = document.createElement('img');
@@ -382,6 +398,19 @@
     t.textContent = tx.v || '';
   }
 
+  /* text-only boxes grow instead of clipping the writing */
+  function autoGrowText(it, el) {
+    if (it.type !== 'text') return;
+    const t = el.querySelector('.mtxt');
+    if (!t) return;
+    const need = t.scrollHeight + 1;
+    if (need > t.clientHeight + 1) {
+      it.h = Math.round(it.h + (need - t.clientHeight));
+      clampToPage(it);
+      applyLive(el, it);
+    }
+  }
+
   function elOf(id) {
     return els.book.querySelector('.item[data-id="' + id + '"]');
   }
@@ -405,18 +434,17 @@
     els.qOpacity.value = String(it.opacity == null ? 1 : it.opacity);
     els.qRotate.value = String(Math.round(it.rot || 0));
     const writeBtn = q.querySelector('[data-q="write"]');
-    writeBtn.hidden = it.type !== 'memo';
+    writeBtn.hidden = it.type !== 'memo' && it.type !== 'text';
   }
 
   /* =========================================================
      item creation
      ========================================================= */
   function placeOnPage(it) {
-    const side = state.activePage;
-    it.side = side;
-    const spot = findSpot(it.w, it.h, side);
+    const spot = findSpot(it.w, it.h);
     it.x = spot.x;
     it.y = spot.y;
+    it.side = sideOf(it);
     it.z = nextZ();
     it.rot = it.rot || 0;
     it.opacity = 1;
@@ -430,14 +458,24 @@
     return ox * oy;
   }
 
-  function findSpot(w, h, side) {
-    const items = current().items.filter(i => i.side === side);
+  /* free placement across the whole spread; the open page wins when it has room */
+  function activePageCenter() {
+    return { x: state.activePage === 'R' ? PAGE_W * 1.5 : PAGE_W * 0.5, y: PAGE_H / 2 };
+  }
+
+  function findSpot(w, h) {
+    const items = current().items;
     const m = 22;
-    const maxX = PAGE_W - w - m, maxY = PAGE_H - h - m;
+    const maxX = SPREAD_W - w - m, maxY = PAGE_H - h - m;
     if (maxX <= m || maxY <= m) {
-      return { x: clamp((PAGE_W - w) / 2, 4, Math.max(4, PAGE_W - w - 4)), y: clamp((PAGE_H - h) / 2, 4, Math.max(4, PAGE_H - h - 4)) };
+      const c = activePageCenter();
+      return {
+        x: clamp(c.x - w / 2, 4, Math.max(4, SPREAD_W - w - 4)),
+        y: clamp((PAGE_H - h) / 2, 4, Math.max(4, PAGE_H - h - 4))
+      };
     }
-    const n = 7;
+    const act = activePageCenter();
+    const n = 10;
     let best = null, bestScore = Infinity;
     for (let i = 0; i <= n; i++) {
       for (let j = 0; j <= n; j++) {
@@ -445,12 +483,14 @@
         const y = m + (maxY - m) * (j / n);
         let ov = 0;
         for (const it of items) ov += overlapArea(x, y, w, h, it);
-        const dx = (x + w / 2) - PAGE_W / 2, dy = (y + h / 2) - PAGE_H / 2;
-        const score = ov * 2 + Math.hypot(dx, dy) * 4;
+        const dx = (x + w / 2) - act.x, dy = (y + h / 2) - act.y;
+        const crossesFold = (x < PAGE_W && x + w > PAGE_W) ? 1 : 0;
+        const otherPage = sideOf({ x: x, w: w }) !== state.activePage ? 1 : 0;
+        const score = ov * 2 + Math.hypot(dx, dy) * 3 + crossesFold * 240000 + otherPage * 90000;
         if (score < bestScore) { bestScore = score; best = { x, y }; }
       }
     }
-    return best || { x: (PAGE_W - w) / 2, y: (PAGE_H - h) / 2 };
+    return best || { x: (SPREAD_W - w) / 2, y: (PAGE_H - h) / 2 };
   }
 
   function addFromPalette(kind, entry) {
@@ -504,7 +544,7 @@
   }
 
   function hostOnPage() {
-    const list = current().items.filter(i => i.side === state.activePage && i.type !== 'tape');
+    const list = current().items.filter(i => i.type !== 'tape' && sideOf(i) === state.activePage);
     return list.sort((a, b) => (b.z || 0) - (a.z || 0))[0] || null;
   }
 
@@ -515,8 +555,7 @@
     it.x = host.x + (left ? 0 : host.w) - it.w / 2;
     it.y = host.y - it.h / 2 + 10;
     it.rot = (left ? -1 : 1) * (4 + Math.random() * 4);
-    it.x = clamp(it.x, 6, PAGE_W - it.w - 6);
-    it.y = clamp(it.y, 6, PAGE_H - it.h - 6);
+    clampToPage(it);
   }
 
   function anchorSticker(it) {
@@ -525,8 +564,22 @@
     it.x = host.x + host.w - it.w * 0.72;
     it.y = host.y + host.h - it.h * 0.72;
     it.rot = (Math.random() * 8 - 4);
-    it.x = clamp(it.x, 6, PAGE_W - it.w - 6);
-    it.y = clamp(it.y, 6, PAGE_H - it.h - 6);
+    clampToPage(it);
+  }
+
+  /* text-only scrap (no memo paper) */
+  function addTextOnly() {
+    pushPast();
+    const it = placeOnPage({
+      id: uid(), type: 'text', builtin: null, assetId: null,
+      w: 510, h: 160, rot: 0,
+      text: { v: '', font: 'hand', size: 40, color: '#3B3733', align: 'left' }
+    });
+    current().items.push(it);
+    state.sel = it.id;
+    render();
+    scheduleSave();
+    openTextSheet(it, { fresh: true });
   }
 
   /* =========================================================
@@ -620,6 +673,7 @@
           toast('사진 한 장을 불러오지 못했어요');
         }
       }
+      state.activePage = basePage;
       render();
       scheduleSave();
       if (current().items.length > before) toast('붙였어요 · 손가락으로 옮겨 보세요');
@@ -631,8 +685,8 @@
      ========================================================= */
   let G = null;
 
-  function localPt(e, pageEl) {
-    const r = pageEl.getBoundingClientRect();
+  function localPt(e) {
+    const r = els.book.getBoundingClientRect();
     return { x: (e.clientX - r.left) / view.s, y: (e.clientY - r.top) / view.s };
   }
   function rotv(x, y, a) {
@@ -645,7 +699,7 @@
     if (e.target.closest('.handles')) { /* fallthrough */ }
 
     if (G && !G.pointers.has(e.pointerId)) {
-      const p = localPt(e, G.pageEl);
+      const p = localPt(e);
       G.pointers.set(e.pointerId, p);
       if (G.mode === 'move' && G.pointers.size === 2) {
         G.mode = 'pinch';
@@ -667,12 +721,11 @@
       if (state.sel) select(null);
       return;
     }
-    const pageEl = itemEl.closest('.page');
     const it = findItem(itemEl.dataset.id);
     if (!it) return;
-    state.activePage = pageEl.dataset.page;
+    state.activePage = sideOf(it);
 
-    const p = localPt(e, pageEl);
+    const p = localPt(e);
     const wasSelected = state.sel === it.id;
     let el = itemEl;
     if (!wasSelected) {
@@ -680,7 +733,7 @@
     }
 
     G = {
-      mode: 'move', item: it, pageEl, el,
+      mode: 'move', item: it, el,
       start: p,
       orig: { x: it.x, y: it.y, w: it.w, h: it.h, rot: it.rot },
       pointers: new Map([[e.pointerId, p]]),
@@ -704,10 +757,11 @@
   function clampToPage(it) {
     const slack = it.type === 'tape' ? 46 : 0;
     const pad = it.type === 'tape' ? 0 : 10;
-    if (it.w >= PAGE_W - 2 * pad) it.x = (PAGE_W - it.w) / 2;
-    else it.x = clamp(it.x, -slack + pad, PAGE_W - it.w + slack - pad);
+    if (it.w >= SPREAD_W - 2 * pad) it.x = (SPREAD_W - it.w) / 2;
+    else it.x = clamp(it.x, -slack + pad, SPREAD_W - it.w + slack - pad);
     if (it.h >= PAGE_H - 2 * pad) it.y = (PAGE_H - it.h) / 2;
     else it.y = clamp(it.y, -slack + pad, PAGE_H - it.h + slack - pad);
+    it.side = sideOf(it);
     return it;
   }
 
@@ -727,7 +781,7 @@
   function onMove(e) {
     if (!G) return;
     e.preventDefault();
-    const p = localPt(e, G.pageEl);
+    const p = localPt(e);
     if (G.pointers.has(e.pointerId)) G.pointers.set(e.pointerId, p);
     else return;
 
@@ -843,7 +897,7 @@
       const dt = performance.now() - g.downT;
       if (dt < 400 && Math.hypot((e ? e.clientX : 0) - g.startClient.x, (e ? e.clientY : 0) - g.startClient.y) < 8) {
         const now = Date.now();
-        if (it.type === 'memo' && lastTap.id === it.id && now - lastTap.t < 360) {
+        if ((it.type === 'memo' || it.type === 'text') && lastTap.id === it.id && now - lastTap.t < 360) {
           openTextSheet(it);
           lastTap = { id: null, t: 0 };
         } else {
@@ -887,9 +941,10 @@
     pushPast();
     const copy = JSON.parse(JSON.stringify(it));
     copy.id = uid();
-    copy.x = clamp(it.x + 26, -it.w + 56, PAGE_W - 56);
+    copy.x = clamp(it.x + 26, -it.w + 56, SPREAD_W - 56);
     copy.y = clamp(it.y + 26, -it.h + 56, PAGE_H - 56);
     copy.z = nextZ();
+    clampToPage(copy);
     if (copy.text) copy.text = Object.assign({}, copy.text);
     current().items.push(copy);
     state.sel = copy.id;
@@ -947,7 +1002,7 @@
     } else if (kind === 'menu') {
       buildMenuSheet(body);
     } else if (kind === 'text') {
-      buildTextSheet(body, opts.item);
+      buildTextSheet(body, opts || {});
     } else if (kind === 'export') {
       buildExportSheet(body, opts);
     } else if (kind === 'help') {
@@ -965,6 +1020,16 @@
     body.innerHTML = '';
     setSheetTitle(palKindLabel(kind));
     const list = paletteFor(kind);
+
+    if (kind === 'memo') {
+      const tb = document.createElement('button');
+      tb.className = 'text-add';
+      tb.innerHTML = '<svg><use href="#i-write"/></svg>' +
+        '<span class="ta-txt"><b>글씨만 쓰기</b><em>메모지 없이 글씨만 올려요</em></span>';
+      tb.addEventListener('click', addTextOnly);
+      body.appendChild(tb);
+    }
+
     const grid = document.createElement('div');
     grid.className = 'pal-grid';
 
@@ -1022,7 +1087,7 @@
     if (kind === 'tape') {
       note.textContent = '내 테이프는 이 기기에 저장되어 계속 다시 쓸 수 있어요. 사진 위에 걸치면 살짝 비쳐 보여요.';
     } else if (kind === 'memo') {
-      note.textContent = '메모지를 올린 뒤 두 번 톡 누르면 그 위에 글씨를 쓸 수 있어요. 글씨 없이 배경 소품으로만 써도 좋아요.';
+      note.textContent = '메모지를 올린 뒤 두 번 톡 누르면 그 위에 글씨를 쓸 수 있어요. 배경 없이 글씨만 올리려면 위의 「글씨만 쓰기」를 눌러요.';
     } else {
       note.textContent = '아이폰 누끼(배경 없는 PNG)를 올리면 투명한 패치처럼 붙일 수 있어요.';
     }
@@ -1237,9 +1302,10 @@
     wrap.style.lineHeight = '1.75';
     wrap.innerHTML =
       '<b>사진</b> — 아래 사진 버튼으로 여러 장을 한 번에 붙일 수 있어요.<br>' +
-      '<b>옮기기</b> — 손가락(마우스)으로 끌면 이동, 모서리 동그라미로 크기, 위쪽 동그라미로 회전, 두 손가락으로 확대·회전.<br>' +
+      '<b>옮기기</b> — 손가락(마우스)으로 끌면 이동, 모서리 동그라미로 크기, 위쪽 동그라미로 회전, 두 손가락으로 확대·회전. 왼쪽·오른쪽 페이지 어디로나 옮길 수 있어요.<br>' +
       '<b>테이프</b> — 사진 모서리에 걸치면 오려 붙인 느낌이 나요. 내 테이프는 + 로 추가.<br>' +
       '<b>메모지</b> — 두 번 톡 누르거나 [글쓰기]로 글씨를 써요. 고딕·명조·손글씨 중에 고를 수 있어요.<br>' +
+      '<b>글씨만</b> — 메모지에서 「글씨만 쓰기」를 누르면 종이 없이 글씨만 올릴 수 있어요.<br>' +
       '<b>페이지</b> — 날짜와 제목을 넣고, 펼침면을 더하거나 복제할 수 있어요.<br>' +
       '<b>저장</b> — 모든 변화는 자동 저장되고, JSON으로 백업할 수 있어요.<br>' +
       '<b>키보드</b> — ⌘Z 실행취소 · ⌘D 복제 · Delete 삭제 · 방향키 미세 이동 · [ ] 회전';
@@ -1274,7 +1340,9 @@
   }
 
   /* text editor */
-  function buildTextSheet(body, it) {
+  function buildTextSheet(body, opts) {
+    const it = opts && opts.item;
+    const fresh = !!(opts && opts.fresh);
     if (!it) { closeSheet(); return; }
     setSheetTitle('글쓰기');
     const tx = it.text || (it.text = { v: '', font: 'hand', size: 17, color: '#3B3733', align: 'left' });
@@ -1380,7 +1448,7 @@
       const el = elOf(it.id);
       if (el) {
         const t = el.querySelector('.mtxt');
-        if (t) applyTextStyle(t, it);
+        if (t) { applyTextStyle(t, it); autoGrowText(it, el); }
       }
       scheduleSave();
     }
@@ -1393,6 +1461,14 @@
       if (ui.sheet !== 'text') {
         clearInterval(closeWatcher);
         ui.editing = null;
+        if (fresh && !((it.text && it.text.v) || '').trim()) {
+          /* nothing was written → drop the empty box again */
+          const pg = findPage(it.id);
+          if (pg) pg.items = pg.items.filter(x => x.id !== it.id);
+          if (state.sel === it.id) state.sel = null;
+          render(); scheduleSave();
+          return;
+        }
         if (touched && snap() !== snapBefore) { pushPast(snapBefore); scheduleSave(); render(); }
       }
     }, 220);
@@ -1540,29 +1616,6 @@
     ctx.closePath();
   }
 
-  function pageClip(ctx, side) {
-    const x = side === 'R' ? PAGE_W : 0;
-    const r = 15;
-    ctx.beginPath();
-    if (side === 'L') {
-      ctx.moveTo(x + r, 0);
-      ctx.lineTo(x + PAGE_W, 0);
-      ctx.lineTo(x + PAGE_W, PAGE_H);
-      ctx.lineTo(x + r, PAGE_H);
-      ctx.quadraticCurveTo(x, PAGE_H, x, PAGE_H - r);
-      ctx.lineTo(x, r);
-      ctx.quadraticCurveTo(x, 0, x + r, 0);
-    } else {
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x + PAGE_W - r, 0);
-      ctx.quadraticCurveTo(x + PAGE_W, 0, x + PAGE_W, r);
-      ctx.lineTo(x + PAGE_W, PAGE_H - r);
-      ctx.quadraticCurveTo(x + PAGE_W, PAGE_H, x + PAGE_W - r, PAGE_H);
-      ctx.lineTo(x, PAGE_H);
-    }
-    ctx.closePath();
-  }
-
   function wrapLines(ctx, text, maxW) {
     const out = [];
     const paras = String(text || '').split('\n');
@@ -1641,19 +1694,6 @@
       ctx.fillText(p.title, PAGE_W * 2 - 36, 43);
     }
 
-    /* items per page */
-    for (const side of ['L', 'R']) {
-      ctx.save();
-      pageClip(ctx, side);
-      ctx.clip();
-      ctx.translate(side === 'R' ? PAGE_W : 0, 0);
-      const list = itemsOf(side);
-      for (const it of list) {
-        await drawItem(ctx, it);
-      }
-      ctx.restore();
-    }
-
     /* spine */
     const sp = ctx.createLinearGradient(PAGE_W - 46, 0, PAGE_W + 46, 0);
     sp.addColorStop(0, 'rgba(110,84,60,0)');
@@ -1678,13 +1718,19 @@
     rrect(ctx, .5, .5, SPREAD_W - 1, SPREAD_H - 1, 15);
     ctx.stroke();
 
+    /* items — one spread-wide layer, so a scrap can sit on either page or across the fold */
+    ctx.save();
+    rrect(ctx, 0, 0, SPREAD_W, SPREAD_H, 15);
+    ctx.clip();
+    for (const it of itemsOf()) {
+      await drawItem(ctx, it);
+    }
+    ctx.restore();
+
     ctx.restore();
   }
 
   async function drawItem(ctx, it) {
-    const url = assetURL(it);
-    const img = await loadImg(url);
-    if (!img) return;
     const cx = it.x + it.w / 2, cy = it.y + it.h / 2;
     ctx.save();
     ctx.globalAlpha = it.opacity == null ? 1 : it.opacity;
@@ -1692,20 +1738,24 @@
     ctx.rotate((it.rot || 0) * Math.PI / 180);
     if (it.flip) ctx.scale(-1, 1);
 
-    if (it.type === 'photo') {
-      ctx.shadowColor = 'rgba(60,45,30,.26)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
-    } else if (it.type === 'memo') {
-      ctx.shadowColor = 'rgba(60,45,30,.22)'; ctx.shadowBlur = 7; ctx.shadowOffsetY = 3;
-    } else if (it.type === 'sticker') {
-      ctx.shadowColor = 'rgba(40,30,20,.24)'; ctx.shadowBlur = 5; ctx.shadowOffsetY = 2;
-    } else {
-      ctx.shadowColor = 'rgba(70,55,40,.14)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 1;
+    if (it.type !== 'text') {
+      const img = await loadImg(assetURL(it));
+      if (!img) { ctx.restore(); return; }
+      if (it.type === 'photo') {
+        ctx.shadowColor = 'rgba(60,45,30,.26)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+      } else if (it.type === 'memo') {
+        ctx.shadowColor = 'rgba(60,45,30,.22)'; ctx.shadowBlur = 7; ctx.shadowOffsetY = 3;
+      } else if (it.type === 'sticker') {
+        ctx.shadowColor = 'rgba(40,30,20,.24)'; ctx.shadowBlur = 5; ctx.shadowOffsetY = 2;
+      } else {
+        ctx.shadowColor = 'rgba(70,55,40,.14)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 1;
+      }
+      ctx.drawImage(img, -it.w / 2, -it.h / 2, it.w, it.h);
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
     }
-    ctx.drawImage(img, -it.w / 2, -it.h / 2, it.w, it.h);
-    ctx.shadowColor = 'transparent';
-    ctx.shadowBlur = 0;
 
-    if (it.type === 'memo' && it.text && it.text.v) {
+    if ((it.type === 'memo' || it.type === 'text') && it.text && it.text.v) {
       drawMemoText(ctx, it);
     }
     ctx.restore();
@@ -1848,6 +1898,7 @@
     else return;
     e.preventDefault();
     pushPast();
+    clampToPage(it);
     applyLive(elOf(it.id), it);
     scheduleSave();
     updateQuickbarValues();
@@ -1861,6 +1912,7 @@
     els.stage = $('#stage');
     els.book = $('#book');
     els.selLayer = $('#selLayer');
+    els.itemsLayer = $('#itemsLayer');
     els.pageL = $('#pageL');
     els.pageR = $('#pageR');
     els.hdL = $('#hdL');
@@ -1886,7 +1938,48 @@
     els.btnMenu = $('#btnMenu');
   }
 
+  /* =========================================================
+     safe areas (iOS Safari can report 0 while drawing under the status bar)
+     ========================================================= */
+  function measureSafeInsets() {
+    const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;' +
+      'padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);';
+    document.body.appendChild(d);
+    const cs = getComputedStyle(d);
+    const top = parseFloat(cs.paddingTop) || 0;
+    const bot = parseFloat(cs.paddingBottom) || 0;
+    d.remove();
+    return { top: top, bot: bot };
+  }
+
+  function applySafeInsets() {
+    const m = measureSafeInsets();
+    const iOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      navigator.standalone === true;
+    let top = m.top, bot = m.bot;
+    if (iOS && !standalone) {
+      /* iOS 26 Safari can draw the page edge-to-edge under the status bar while
+         still reporting a 0 top inset, so the clock would sit on the title bar.
+         Fall back to this device's status-bar height in that case. */
+      const ua = navigator.userAgent;
+      const isPad = /iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      const devH = Math.round(Math.max(window.screen.width || 0, window.screen.height || 0));
+      const est = isPad ? 24 : devH >= 850 ? 59 : devH >= 800 ? 50 : 20;
+      if (top < est) top = est;
+      if (bot < 8) bot = 8;
+    }
+    const root = document.documentElement.style;
+    root.setProperty('--sat', top + 'px');
+    root.setProperty('--sab', bot + 'px');
+  }
+
   async function boot() {
+    if (booted) return;
+    booted = true;
+    applySafeInsets();
     cacheEls();
     document.documentElement.style.setProperty('--noise', window.TapoArt.noiseCSS());
 
@@ -1894,9 +1987,11 @@
       db = await dbOpen();
       const rawAssets = await dbAll('assets');
       rawAssets.forEach(a => { if (a && a.id) assets[a.id] = a; });
-      const doc = await dbGet('doc', 'main');
-      state.doc = ensureDoc(doc);
+      const req = await dbGet('doc', 'main');
+      const rawVer = (req && req.version) || 1;
+      state.doc = ensureDoc(req);
       state.index = clamp(state.doc.index || 0, 0, state.doc.pages.length - 1);
+      if (rawVer < 2) saveNow();   /* persist the v1→v2 position shift right away */
     } catch (e) {
       storageOK = false;
       state.doc = ensureDoc(null);
@@ -1968,9 +2063,12 @@
     let rsz = null;
     window.addEventListener('resize', () => {
       clearTimeout(rsz);
-      rsz = setTimeout(layout, 120);
+      rsz = setTimeout(() => { applySafeInsets(); layout(); }, 120);
     });
-    window.addEventListener('orientationchange', () => setTimeout(layout, 260));
+    window.addEventListener('orientationchange', () => setTimeout(() => { applySafeInsets(); layout(); }, 260));
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => { applySafeInsets(); });
+    }
     window.addEventListener('keydown', onKey);
 
     document.addEventListener('visibilitychange', () => {
@@ -2009,8 +2107,8 @@
     scheduleSave();
   }
 
-  function openTextSheet(it) {
-    openSheet('text', { item: it });
+  function openTextSheet(it, opts) {
+    openSheet('text', Object.assign({ item: it }, opts || {}));
   }
 
   document.addEventListener('DOMContentLoaded', boot);

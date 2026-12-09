@@ -1,5 +1,5 @@
 /* TAPO's diary — offline shell (network first, cache fallback) */
-const CACHE = 'tapo-diary-v1';
+const CACHE = 'tapo-diary-v2';
 const SHELL = [
   './',
   './index.html',
